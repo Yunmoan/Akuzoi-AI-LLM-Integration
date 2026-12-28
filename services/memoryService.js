@@ -3,6 +3,12 @@ const { redisClient } = require('../config/database');
 const logger = require('../utils/logger');
 const { v4: uuidv4 } = require('uuid');
 
+// mysql2 会把 JS 数字参数编码成 DOUBLE，部分 MySQL 版本拒绝用它绑定 LIMIT。
+function normalizeRecordLimit(value, fallback) {
+  const limit = Number(value);
+  return Number.isSafeInteger(limit) && limit >= 0 ? limit : fallback;
+}
+
 class MemoryService {
   constructor() {
     this.agentsConfig = null;
@@ -82,6 +88,7 @@ class MemoryService {
 
   // 获取会话历史记录
   async getSessionHistory(userId, agentId, sessionId, limit = 50) {
+    const recordLimit = normalizeRecordLimit(limit, 50);
     const connection = await mysqlPool.getConnection();
     
     try {
@@ -90,8 +97,8 @@ class MemoryService {
          FROM chat_records 
          WHERE user_id = ? AND agent_id = ? AND session_id = ? 
          ORDER BY created_at DESC 
-         LIMIT ?`,
-        [userId, agentId, sessionId, limit]
+         LIMIT ${recordLimit}`,
+        [userId, agentId, sessionId]
       );
 
       return records.reverse(); // 返回时间正序
@@ -155,6 +162,7 @@ class MemoryService {
     }
 
     const { max_messages, max_age_hours } = agent.memory;
+    const recordLimit = normalizeRecordLimit(max_messages, 20);
     console.log('🔍 记忆配置:', { max_messages, max_age_hours });
     
     const connection = await mysqlPool.getConnection();
@@ -174,9 +182,9 @@ class MemoryService {
          FROM chat_records 
          WHERE user_id = ? AND agent_id = ? AND session_id = ? 
          AND created_at >= DATE_SUB(NOW(), INTERVAL ? HOUR)
-         ORDER BY created_at ASC 
-         LIMIT ?`,
-        [userId, agentId, sessionId, max_age_hours, max_messages]
+         ORDER BY created_at DESC, id DESC
+         LIMIT ${recordLimit}`,
+        [userId, agentId, sessionId, max_age_hours]
       );
 
       console.log('🔍 查询结果:', { 
@@ -188,7 +196,7 @@ class MemoryService {
         }))
       });
 
-      return records; // 返回时间正序
+      return records.reverse(); // 取最近的记录，再按时间正序返回
     } finally {
       connection.release();
     }

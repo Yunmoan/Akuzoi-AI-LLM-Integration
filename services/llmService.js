@@ -8,7 +8,7 @@ const memoryService = require('./memoryService');
 class LLMService {
   constructor() {
     this.apiKey = process.env.OPENAI_API_KEY;
-    this.baseURL = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
+    this.baseURL = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
     this.agents = null;
   }
 
@@ -132,11 +132,12 @@ class LLMService {
       if (response.status >= 400) {
         const err = new Error(`LLM上游错误: ${response.status}`);
         err.code = `UPSTREAM_${response.status}`;
+        err.status = response.status;
         throw err;
       }
 
       const aiResponse = response.data.choices?.[0]?.message?.content || '';
-      const tokensUsed = response.data.usage.total_tokens;
+      const tokensUsed = response.data.usage?.total_tokens || 0;
 
       // 保存消息到记忆
       await memoryService.saveMessage(userId, agentId, session.session_id, message, aiResponse, tokensUsed);
@@ -151,12 +152,25 @@ class LLMService {
     } catch (error) {
       logger.error('LLM服务调用失败:', error);
       
+      // 保留上游状态码，避免已识别的 4xx 被重新包装成“AI服务暂时不可用”，
+      // 也让 routes/chat.js 可以返回准确的 HTTP 状态码。
+      if (String(error.code || '').startsWith('UPSTREAM_') ||
+          error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+        throw error;
+      }
+
       if (error.response?.status === 401) {
-        throw new Error('API密钥无效');
+        const mappedError = new Error('API密钥无效');
+        mappedError.code = 'UPSTREAM_401';
+        throw mappedError;
       } else if (error.response?.status === 429) {
-        throw new Error('API调用频率超限');
+        const mappedError = new Error('API调用频率超限');
+        mappedError.code = 'UPSTREAM_429';
+        throw mappedError;
       } else if (error.response?.status === 400) {
-        throw new Error('请求参数错误');
+        const mappedError = new Error('请求参数错误');
+        mappedError.code = 'UPSTREAM_400';
+        throw mappedError;
       } else {
         throw new Error('AI服务暂时不可用，请稍后再试');
       }
